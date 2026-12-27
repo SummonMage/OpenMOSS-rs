@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use mage_inference::candle09::{self, Linear};
 use std::sync::Mutex;
-use candle::{DType, Device, Tensor, safetensors::MmapedSafetensors};
+use candle::{DType, Tensor, safetensors::MmapedSafetensors};
 use std::{collections::{BTreeMap, BTreeSet}, fs, path::Path};
 
 /// Convert one weight at a time instead of keeping an FP32 copy of the snapshot in RAM.
@@ -33,7 +33,7 @@ impl Weights {
         Ok(Self { tensors, packed: Mutex::default() })
     }
     pub fn get(&self, name: &str) -> Result<Tensor> {
-        Ok(self.tensors.load(name, &Device::Cpu)?.to_dtype(DType::F32)?)
+        Ok(self.tensors.load(name, &candle09::device()?)?.to_dtype(DType::F32)?)
     }
     pub fn has(&self, name: &str) -> bool { self.tensors.get(name).is_ok() }
     pub fn embed(&self, name: &str, ids: &[u32]) -> Result<Tensor> {
@@ -47,7 +47,7 @@ impl Weights {
             let start = id as usize * stride;
             bytes.extend_from_slice(&t.data()[start..start+stride]);
         }
-        Ok(Tensor::from_raw_buffer(&bytes, dtype, &[ids.len(),dim], &Device::Cpu)?.to_dtype(DType::F32)?)
+        Ok(Tensor::from_raw_buffer(&bytes, dtype, &[ids.len(),dim], &candle09::device()?)?.to_dtype(DType::F32)?)
     }
     // Only the repeated DiT attention and FFN projections use this cache.
     pub fn project(&self, name: &str, x: &Tensor) -> Result<Tensor> {
@@ -69,10 +69,9 @@ impl Weights {
     }
     pub fn linear(&self, name: &str, x: &Tensor) -> Result<Tensor> {
         let w = self.get(&format!("{name}.weight"))?;
-        let y = x.contiguous()?.matmul(&w.t()?).with_context(|| format!("projecting {name}"))?;
         let bias = format!("{name}.bias");
-        if self.has(&bias) { return Ok(y.broadcast_add(&self.get(&bias)?)?); }
-        Ok(y)
+        let bias = self.has(&bias).then(|| self.get(&bias)).transpose()?;
+        x.contiguous()?.apply(&Linear::dense(w, bias)).with_context(|| format!("projecting {name}"))
     }
     pub fn norm(&self, name: &str, x: &Tensor, unit_offset: bool) -> Result<Tensor> {
         let w = self.get(&format!("{name}.weight"))?.flatten_all()?;
@@ -83,21 +82,7 @@ impl Weights {
 
 /// Inputs [tokens, heads, dim]. Chunking bounds memory for VAE and DiT attention.
 pub fn attention(q: &Tensor, k: &Tensor, v: &Tensor, causal: bool) -> Result<Tensor> {
-    let (n, heads, d) = q.dims3()?;
-    let q = q.transpose(0,1)?.contiguous()?;
-    let k = k.transpose(0,1)?.contiguous()?.transpose(1,2)?;
-    let v = v.transpose(0,1)?.contiguous()?;
-    let mut parts = Vec::new();
-    for start in (0..n).step_by(128) {
-        let len = 128.min(n-start);
-        let mut scores = (q.narrow(1,start,len)?.contiguous()?.matmul(&k)? / (d as f64).sqrt())?;
-        if causal {
-            let mask: Vec<_> = (start..start+len).flat_map(|i| (0..n).map(move |j|
-                if j>i {f32::NEG_INFINITY} else {0.})).collect();
-            scores = scores.broadcast_add(&Tensor::from_vec(mask,(len,n),q.device())?)?;
-        }
-        let out = candle_nn::ops::softmax_last_dim(&scores)?.matmul(&v)?;
-        parts.push(out.transpose(0,1)?.contiguous()?.reshape((len, heads*d))?);
-    }
-    Ok(Tensor::cat(&parts,0)?)
+    let scale = (q.dim(2)? as f64).sqrt().recip();
+    let out = candle09::attention(&q.transpose(0,1)?, &k.transpose(0,1)?, &v.transpose(0,1)?, scale, None, causal)?;
+    Ok(out.transpose(0,1)?.contiguous()?.flatten_from(1)?)
 }

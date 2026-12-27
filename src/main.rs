@@ -5,7 +5,7 @@ mod qwen;
 mod vae;
 
 use anyhow::{Context, Result, ensure};
-use candle::{Device, Tensor};
+use candle::Tensor;
 use clap::Parser;
 use image::{ColorType, ImageFormat};
 use mage_inference::noise::Noise;
@@ -51,7 +51,7 @@ fn main() -> Result<()> {
     eprintln!("Encoding {} prompt(s) with Qwen3.5", prompts.len());
     let contexts = qwen::encode(weights, &prompts).context("encoding prompts")?;
     let noise = Noise::new(args.seed).latent(128*h*w);
-    let latents = Tensor::from_vec(noise, (128, h*w), &Device::Cpu)?.t()?.contiguous()?;
+    let latents = Tensor::from_vec(noise, (128, h*w), &mage_inference::candle09::device()?)?.t()?.contiguous()?;
     let latents = {
         let model = Weights::load(&weights.join("transformer"), "diffusion_pytorch_model")?;
         dit::sample(&model, latents, &contexts, (h,w), args.steps, args.guidance, dit::Config::SFT)

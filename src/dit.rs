@@ -1,7 +1,7 @@
 //! MOSS-Image-SFT joint text/image transformer and V2 nearest-grid Euler sampler.
 use crate::ops::{Weights, attention};
 use anyhow::{Result, ensure};
-use candle::{Device,Tensor};
+use candle::Tensor;
 
 #[derive(Clone,Copy)]
 pub struct Config {
@@ -27,7 +27,7 @@ impl Rope {
                 for j in 0..bands { phase.push(x / 10000f32.powf(j as f32/bands as f32)); }
             }
         }
-        let phase = Tensor::from_vec(phase,(n+h*w,1,d/2),&Device::Cpu)?;
+        let phase = Tensor::from_vec(phase,(n+h*w,1,d/2),&mage_inference::candle09::device()?)?;
         Ok(Self{sin:phase.sin()?,cos:phase.cos()?})
     }
     fn apply(&self,x:&Tensor) -> Result<Tensor> {

@@ -1,5 +1,6 @@
 //! Text-only Qwen3.5 forward: no padding, generation or KV cache.
 use crate::ops::{Weights, attention};
+use mage_inference::candle09::matmul;
 use anyhow::{Context, Result, ensure};
 use candle::{DType, Tensor};
 use std::path::Path;
@@ -118,10 +119,10 @@ fn recurrent(q: &Tensor, k: &Tensor, v: &Tensor, beta: &Tensor, decay: &Tensor) 
     for i in 0..n {
         state = state.broadcast_mul(&decay.get(i)?)?;
         let ki = k.get(i)?.unsqueeze(1)?;
-        let memory = ki.matmul(&state)?.squeeze(1)?;
+        let memory = matmul(&ki, &state)?.squeeze(1)?;
         let update = (v.get(i)? - memory)?.broadcast_mul(&beta.get(i)?.unsqueeze(1)?)?;
-        state = (state + ki.transpose(1,2)?.matmul(&update.unsqueeze(1)?)?)?;
-        outputs.push(q.get(i)?.unsqueeze(1)?.matmul(&state)?.squeeze(1)?);
+        state = (state + matmul(&ki.transpose(1,2)?, &update.unsqueeze(1)?)?)?;
+        outputs.push(matmul(&q.get(i)?.unsqueeze(1)?, &state)?.squeeze(1)?);
     }
     Ok(Tensor::stack(&outputs,0)?)
 }
