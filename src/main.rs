@@ -37,6 +37,7 @@ struct Args {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    let _session = mage_inference::runtime::Session::enter().map_err(anyhow::Error::msg)?;
     for size in [args.width, args.height] {
         ensure!((16..=4096).contains(&size) && size % 16 == 0,
             "width and height must be multiples of 16 from 16 to 4096");

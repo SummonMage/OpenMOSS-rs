@@ -83,7 +83,7 @@ impl Context {
         let mut x = Tensor::cat(&[video,&self.text],0)?;
         for i in 0..depth {
             let p = format!("layers.{i}");
-            let proj = |name:&str,t:&Tensor| w.linear(&format!("{p}.proj.{name}"),t);
+            let proj = |name:&str,t:&Tensor| w.project(&format!("{p}.proj.{name}"),t);
             let y = modulate(&w.norm(&format!("{p}.norm1"),&x,false)?,&mods[0],&mods[1])?;
             let y = self.attend(w,&p,&[proj("q",&y)?,proj("k",&y)?,proj("v",&y)?])?;
             x = (x + proj("o",&y)?.broadcast_mul(&mods[2])?)?;

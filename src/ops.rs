@@ -1,9 +1,14 @@
 use anyhow::{Context, Result, ensure};
+use mage_inference::candle09::{self, Linear};
+use std::sync::Mutex;
 use candle::{DType, Device, Tensor, safetensors::MmapedSafetensors};
 use std::{collections::{BTreeMap, BTreeSet}, fs, path::Path};
 
 /// Convert one weight at a time instead of keeping an FP32 copy of the snapshot in RAM.
-pub struct Weights(MmapedSafetensors);
+pub struct Weights {
+    tensors: MmapedSafetensors,
+    packed: Mutex<BTreeMap<String, Linear>>,
+}
 
 impl Weights {
     pub fn load(dir: &Path, stem: &str) -> Result<Self> {
@@ -25,14 +30,14 @@ impl Weights {
         // SAFETY: the local snapshot must not be modified while the model is running.
         let tensors = unsafe { MmapedSafetensors::multi(&files) }
             .with_context(|| format!("mapping {}", dir.display()))?;
-        Ok(Self(tensors))
+        Ok(Self { tensors, packed: Mutex::default() })
     }
     pub fn get(&self, name: &str) -> Result<Tensor> {
-        Ok(self.0.load(name, &Device::Cpu)?.to_dtype(DType::F32)?)
+        Ok(self.tensors.load(name, &Device::Cpu)?.to_dtype(DType::F32)?)
     }
-    pub fn has(&self, name: &str) -> bool { self.0.get(name).is_ok() }
+    pub fn has(&self, name: &str) -> bool { self.tensors.get(name).is_ok() }
     pub fn embed(&self, name: &str, ids: &[u32]) -> Result<Tensor> {
-        let t = self.0.get(name)?;
+        let t = self.tensors.get(name)?;
         let &[rows, dim] = t.shape() else { anyhow::bail!("invalid embedding matrix"); };
         let dtype = DType::try_from(t.dtype())?;
         let stride = dim * dtype.size_in_bytes();
@@ -43,6 +48,24 @@ impl Weights {
             bytes.extend_from_slice(&t.data()[start..start+stride]);
         }
         Ok(Tensor::from_raw_buffer(&bytes, dtype, &[ids.len(),dim], &Device::Cpu)?.to_dtype(DType::F32)?)
+    }
+    // Only the repeated DiT attention and FFN projections use this cache.
+    pub fn project(&self, name: &str, x: &Tensor) -> Result<Tensor> {
+        if !candle09::enabled() { return self.linear(name, x); }
+        let cached = self.packed.lock().unwrap().get(name).cloned();
+        let op = match cached {
+            Some(op) => op,
+            None => {
+                let bias = format!("{name}.bias");
+                let bias = self.has(&bias).then(|| self.get(&bias)).transpose()?;
+                let op = Linear::new(self.get(&format!("{name}.weight"))?, bias);
+                if op.is_packed() {
+                    self.packed.lock().unwrap().insert(name.to_owned(), op.clone());
+                }
+                op
+            }
+        };
+        x.contiguous()?.apply(&op).with_context(|| format!("projecting {name}"))
     }
     pub fn linear(&self, name: &str, x: &Tensor) -> Result<Tensor> {
         let w = self.get(&format!("{name}.weight"))?;

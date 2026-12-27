@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "executable": "openmoss",
+  "operations": {
+    "openmoss.generate": {
+      "args": ["--prompt", "$prompt", "--seed", "$seed", "--output", "!result.png"],
+      "params": {"prompt": "string", "seed": "u32"}
+    }
+  }
+}
