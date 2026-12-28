@@ -86,3 +86,21 @@ pub fn attention(q: &Tensor, k: &Tensor, v: &Tensor, causal: bool) -> Result<Ten
     let out = candle09::attention(&q.transpose(0,1)?, &k.transpose(0,1)?, &v.transpose(0,1)?, scale, None, causal)?;
     Ok(out.transpose(0,1)?.contiguous()?.flatten_from(1)?)
 }
+
+#[test]
+fn checkpoint_projection() -> Result<()> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/tiny-openmoss");
+    fs::create_dir_all(&dir)?;
+    let device = candle09::device()?;
+    let w = Tensor::new(&[[1f32, 2., 3.], [-1., 0., 1.]], &device)?;
+    let stem = format!("projection-{}", std::process::id());
+    let path = dir.join(format!("{stem}.safetensors"));
+    w.save_safetensors("test.weight", &path)?;
+    let weights = Weights::load(&dir, &stem)?;
+    let x = Tensor::new(&[[2f32, 0., 1.], [1., 1., 1.]], &device)?;
+    let y = weights.project("test", &x)?.to_vec2::<f32>()?;
+    drop(weights);
+    fs::remove_file(path)?;
+    assert_eq!(y, [[5., -1.], [6., 0.]]);
+    Ok(())
+}
